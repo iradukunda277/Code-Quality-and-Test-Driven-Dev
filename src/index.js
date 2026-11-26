@@ -1,5 +1,16 @@
-export function sayHello(name) {
-    const uppercaseName = name.toUpperCase();
+import { ERROR_MESSAGES } from "./assets/error-message.js";
 
-    return `Hello ${uppercaseName}`;
+export function sayHello(name) {
+
+    if (typeof name !== "string") {
+        throw new TypeError(ERROR_MESSAGES.INVALID_TYPE);
+    }
+
+    const cleanName = name.trim();
+
+    if (cleanName.length === 0) {
+        throw new Error(ERROR_MESSAGES.EMPTY_NAME);
+    }
+
+    return `Hello ${cleanName.toUpperCase()}`;
 }
