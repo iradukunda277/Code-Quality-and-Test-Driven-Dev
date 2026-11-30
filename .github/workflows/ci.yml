@@ -3,14 +3,23 @@ name: Unit Tests CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview the next release without publishing"
+        required: true
+        default: true
+        type: boolean
 
 permissions:
   contents: read
 
 jobs:
   unit-tests:
+    name: Unit Tests
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -26,3 +35,105 @@ jobs:
 
       - name: Execute unit tests
         run: npm test
+
+  release-config-validation:
+    name: Validate Semantic Release configuration
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout pull request
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Configure Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install project dependencies
+        run: npm ci
+
+      - name: Validate configuration and local plugin
+        run: |
+          node -e 'const config = JSON.parse(require("node:fs").readFileSync(".releaserc.json", "utf8")); if (config.tagFormat !== "v${version}" || !config.branches.includes("main")) process.exit(1); console.log("Release branch and tag format are valid.")'
+          node --check scripts/semantic-release/sync-lockfile.cjs
+
+      - name: Install and verify pinned Semantic Release toolchain
+        run: npx --yes --package=semantic-release@25.0.9 --package=@semantic-release/commit-analyzer@13.0.1 --package=@semantic-release/release-notes-generator@14.1.1 --package=@semantic-release/changelog@7.0.0 --package=@semantic-release/npm@13.2.0 --package=@semantic-release/git@11.0.1 --package=@semantic-release/github@12.0.10 semantic-release --help >/dev/null && echo "Pinned Semantic Release CLI loaded."
+
+  release:
+    name: Semantic Release
+    needs: unit-tests
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: semantic-release-main
+      cancel-in-progress: false
+    steps:
+      - name: Checkout full Git history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Configure Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install project dependencies
+        run: npm ci
+
+      - name: Check whether the initial release exists
+        id: release_state
+        run: |
+          git fetch --tags --force
+          if git tag --list 'v*' | grep -q .; then
+            echo "has_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate Semantic Release configuration
+        run: |
+          node -e "JSON.parse(require('node:fs').readFileSync('.releaserc.json', 'utf8')); console.log('Semantic Release JSON configuration is valid.')"
+          node --check scripts/semantic-release/sync-lockfile.cjs
+          npx --yes --package=semantic-release@25.0.9 --package=@semantic-release/commit-analyzer@13.0.1 --package=@semantic-release/release-notes-generator@14.1.1 --package=@semantic-release/changelog@7.0.0 --package=@semantic-release/npm@13.2.0 --package=@semantic-release/git@11.0.1 --package=@semantic-release/github@12.0.10 semantic-release --help >/dev/null && echo "Pinned Semantic Release CLI loaded."
+
+      - name: Preview the next release (no publication)
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx --yes --package=semantic-release@25.0.9 --package=@semantic-release/commit-analyzer@13.0.1 --package=@semantic-release/release-notes-generator@14.1.1 --package=@semantic-release/changelog@7.0.0 --package=@semantic-release/npm@13.2.0 --package=@semantic-release/git@11.0.1 --package=@semantic-release/github@12.0.10 semantic-release --dry-run
+
+      - name: Publish approved manual release
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx --yes --package=semantic-release@25.0.9 --package=@semantic-release/commit-analyzer@13.0.1 --package=@semantic-release/release-notes-generator@14.1.1 --package=@semantic-release/changelog@7.0.0 --package=@semantic-release/npm@13.2.0 --package=@semantic-release/git@11.0.1 --package=@semantic-release/github@12.0.10 semantic-release
+
+      - name: Publish subsequent release after baseline exists
+        if: github.event_name == 'push' && steps.release_state.outputs.has_release == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx --yes --package=semantic-release@25.0.9 --package=@semantic-release/commit-analyzer@13.0.1 --package=@semantic-release/release-notes-generator@14.1.1 --package=@semantic-release/changelog@7.0.0 --package=@semantic-release/npm@13.2.0 --package=@semantic-release/git@11.0.1 --package=@semantic-release/github@12.0.10 semantic-release
+
+      - name: Preview initial baseline on first main push (dry run only)
+        if: github.event_name == 'push' && steps.release_state.outputs.has_release != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx --yes --package=semantic-release@25.0.9 --package=@semantic-release/commit-analyzer@13.0.1 --package=@semantic-release/release-notes-generator@14.1.1 --package=@semantic-release/changelog@7.0.0 --package=@semantic-release/npm@13.2.0 --package=@semantic-release/git@11.0.1 --package=@semantic-release/github@12.0.10 semantic-release --dry-run
+
+      - name: Hold automatic publication until baseline is approved
+        if: github.event_name == 'push' && steps.release_state.outputs.has_release != 'true'
+        run: echo "No v* release tag exists yet. Automatic publication is paused until the initial baseline is approved and published manually."
