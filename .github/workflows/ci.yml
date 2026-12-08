@@ -1,28 +1,58 @@
-name: Unit Tests CI
+name: CI
 
 on:
   push:
+    branches: ["**"]
   pull_request:
-
-permissions:
-  contents: read
+    branches: ["**"]
 
 jobs:
-  unit-tests:
+  test:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Configure Node.js
+      - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
+          cache: "npm"
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Execute unit tests
-        run: npm test
+      - name: TypeScript check
+        run: npm run typecheck
+
+      - name: Run tests
+        id: grade-result
+        run: |
+          npm test -- --run --reporter=json --outputFile=results.json || true
+          PASSED=$(node -e "const r=JSON.parse(require('fs').readFileSync('results.json'));console.log(r.numPassedTests)")
+          FAILED=$(node -e "const r=JSON.parse(require('fs').readFileSync('results.json'));console.log(r.numFailedTests)")
+          TOTAL=$(node -e "const r=JSON.parse(require('fs').readFileSync('results.json'));console.log(r.numTotalTests)")
+          echo "passed=$PASSED" >> $GITHUB_OUTPUT
+          echo "failed=$FAILED" >> $GITHUB_OUTPUT
+          echo "total=$TOTAL"   >> $GITHUB_OUTPUT
+          [ "$FAILED" = "0" ] || exit 1
+
+      - name: Notify Google Sheet
+        if: always()
+        run: |
+          curl --fail-with-body --no-location -X POST "${{ secrets.SHEETS_WEBHOOK_URL }}" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"repo\": \"${{ github.repository }}\",
+              \"student\": \"${{ github.actor }}\",
+              \"tag\": \"${{ github.ref_name }}\",
+              \"status\": \"${{ job.status }}\",
+              \"milestone\": \"intro-part\",
+              \"passed\": \"${{ steps.grade-result.outputs.passed }}\",
+              \"failed\": \"${{ steps.grade-result.outputs.failed }}\",
+              \"total\": \"${{ steps.grade-result.outputs.total }}\",
+              \"run_url\": \"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"
+            }" \
+            -w "\nHTTP %{http_code}\n"
