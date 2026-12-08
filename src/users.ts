@@ -37,3 +37,12 @@ export function createUser(input: CreateUserInput): User {
     };
 }
 
+
+export function formatUser(user: User): Pick<User, "id" | "name" | "email"> {
+    return {
+        id: user.id,
+        name: user.name,
+        email: user.email
+    };
+}
+

@@ -1,5 +1,5 @@
 ﻿import { describe, expect, it } from "vitest";
-import { createUser } from "../src/users.js";
+import { createUser, formatUser } from "../src/users.js";
 
 describe("user related fns", () => {
     it("should return a well formed user", () => {
@@ -63,5 +63,37 @@ describe("user related fns", () => {
         });
 
         expect(first.id).not.toBe(second.id);
+    });
+});
+
+
+describe("formatUser", () => {
+    it("should return only id, name and email", () => {
+        const user = createUser({
+            name: "Alice",
+            email: "alice@example.com"
+        });
+
+        expect(formatUser(user)).toMatchObject({
+            id: user.id,
+            name: "Alice",
+            email: "alice@example.com"
+        });
+    });
+
+    it("should exclude private and unnecessary properties", () => {
+        const user = createUser({
+            name: "Alice",
+            email: "alice@example.com",
+            skills: ["TypeScript"],
+            avatar: "image.jpeg"
+        });
+
+        const formatted = formatUser(user);
+
+        expect(formatted).not.toHaveProperty("address");
+        expect(formatted).not.toHaveProperty("skills");
+        expect(formatted).not.toHaveProperty("avatar");
+        expect(Object.getOwnPropertyDescriptor(formatted, "avatar")).toBeUndefined();
     });
 });
